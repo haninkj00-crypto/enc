@@ -1,0 +1,129 @@
+ENC external table format (ENCTBL1, version 1.0)
+================================================
+
+Purpose
+-------
+One file contains one stateless encoding's forward and reverse mappings.
+The runtime does not load the mapping records into RAM. It loads only the
+index for the requested direction and keeps an eight-record I/O cache.
+
+Supported mapping shape
+-----------------------
+- Encoded character: 1 through 4 bytes.
+- Unicode result: 1 through 4 Unicode scalar values.
+- Unicode values: full scalar range U+0000..U+10FFFF; surrogates are not
+  valid scalar values.
+- Stateless SBCS, DBCS and selected multibyte encodings up to four bytes.
+- Forward and reverse mappings are independently generated and sorted.
+- Forward encoded code units are prefix-free: no complete code unit is the
+  prefix of another complete code unit. The generator rejects a codec/table
+  that violates this requirement.
+
+Not represented by this format version
+---------------------------------------
+- Stateful encodings such as ISO-2022-JP/KR. These require a state machine.
+- Encoded code units longer than 4 bytes.
+- Unicode output sequences longer than four scalars.
+
+All integer fields are little-endian. The format is packed explicitly; it is
+not a dump of a compiler's C structure, so MSC structure alignment does not
+change the file format. All offsets are unsigned 32-bit byte offsets. The
+current DOS runtime deliberately rejects files larger than 0x7FFFFFFF bytes
+because fseek() takes a signed long on the target runtime.
+
+Header: 104 bytes
+-----------------
+Offset  Size  Meaning
+0       8     Magic: "ENCTBL1\0"
+8       2     Major version (1)
+10      2     Minor version (0)
+12      2     Header size (104)
+14      2     Flags: bit 0=multibyte; bit 1=multi-scalar; bit 2=code length > 2
+16      1     Maximum encoded code-unit length in this file
+17      1     Maximum Unicode scalar count in one forward mapping
+18      2     Forward record size (24)
+20      2     Reverse record size (24)
+22      2     Reserved, zero
+24      16    ENC encoding name, ASCII, NUL padded
+40      16    Python codec name, ASCII, NUL padded
+56      4     Forward record count
+60      4     Reverse record count
+64      4     Forward index entry count (257)
+68      4     Reverse index entry count (273)
+72      4     Forward index file offset (104)
+76      4     Reverse index file offset
+80      4     First-byte maximum-length array offset
+84      4     Forward record array offset
+88      4     Reverse record array offset
+92      4     Total file size
+96      4     CRC-32 of every byte from offset 104 through EOF
+100     4     Reserved, zero
+
+Sections
+--------
+1. Forward index: 257 U32 entries. Entry b is the first record whose first
+   encoded byte is >= b. Entry 256 is the end sentinel. There are 256 buckets.
+2. Reverse index: 273 U32 entries. The first scalar is bucketed by
+   scalar >> 12. Entry 272 is the end sentinel.
+3. First-byte maximum-length array: 256 bytes. For each first byte, this is
+   the maximum encoded code-unit length beginning with that byte. It bounds
+   the search, but does not by itself force the decoder to wait for that many
+   bytes. The decoder tests exact lengths already present and requests more
+   input only when the entire available sequence is a prefix of a longer code.
+4. Forward records: 24 bytes each, sorted lexicographically by encoded byte
+   sequence (a shorter exact prefix sorts before a longer one).
+5. Reverse records: 24 bytes each, sorted lexicographically by Unicode scalar
+   sequence (a shorter exact prefix sorts before a longer one).
+
+Forward record: 24 bytes
+------------------------
+Offset  Size  Meaning
+0       4     Encoded bytes, left aligned, zero padded
+4       1     Encoded byte count (1..4)
+5       1     Unicode scalar count (1..4)
+6       2     Reserved, zero
+8       16    Four U32 little-endian scalar slots; unused slots are zero
+
+Reverse record: 24 bytes
+------------------------
+Offset  Size  Meaning
+0       16    Four U32 little-endian scalar slots; unused slots are zero
+16      1     Unicode scalar count (1..4)
+17      1     Encoded byte count (1..4)
+18      4     Encoded bytes, left aligned, zero padded
+22      2     Reserved, zero
+
+Mapping semantics
+-----------------
+The forward table contains decoder mappings obtained by enumerating complete
+code units through the Python incremental decoder. The reverse table contains
+canonical encoder mappings obtained through Python's encoder. It is therefore
+normal for the forward and reverse counts to differ. A duplicate or
+non-round-tripping mapping is not forced into a false mathematical inverse.
+
+The generator currently uses the Python standard-library codec database on
+the host that runs tools/gen_tbl.py. Record the Python version from
+TBL/REPORT.TXT when reproducing builds. A future mapping-source revision can
+replace Python without changing this binary format.
+
+Runtime API
+-----------
+TBL.H/TBL.C expose exact forward and reverse lookups plus streaming wrappers:
+- tbl_open(..., TBL_OPEN_DECODE): opens the file and loads only the 257-entry
+  forward index.
+- tbl_open(..., TBL_OPEN_ENCODE): opens the file and loads only the 273-entry
+  reverse index.
+- tbl_decode_next(): searches exact code lengths already available, then
+  checks whether the complete input fragment is a prefix of a longer code.
+  This handles mixed GB18030 two-/four-byte forms without delaying a complete
+  two-byte character merely because the same first byte can begin a four-byte
+  code.
+- tbl_encode_next(): requests more scalars only when the supplied scalar prefix
+  is also a prefix of a longer reverse mapping; ordinary single-scalar mappings
+  are emitted without waiting for max_scalars.
+- tbl_verify_crc(): optional full-file payload integrity check.
+
+Use separate direction-specific TblFile sessions for input and output. Each
+session retains one direction-specific U32 index and an eight-record cache.
+Decode sessions additionally retain the 256-byte first-byte maximum-length
+map. Neither session retains the full mapping or the unused direction index.

@@ -5,81 +5,129 @@ Syntax
 ------
   ENC /F FROM /T TO [/I INPUT] [/O OUTPUT] [/REPLACE]
   ENC /F FROM /T TO [/I INPUT] [/O OUTPUT] /ERRORS STRICT|REPLACE
-  ENC /F FROM /T TO /MODE RECOVERY /MISINTERPRET CP437 /REAL CP949
-  ENC /TEST
+  ENC /F UTF-8 /T UTF-8 /MODE RECOVERY /MISINTERPRET CP437 /REAL CP949
 
 Examples
 --------
   ENC /F CP949 /T UTF-8 /I IN.TXT /O OUT.TXT
-  ENC /F UTF-8 /T CP949 /I IN.TXT /O OUT.TXT /REPLACE
+  ENC /F UTF-8 /T CP932 /I IN.TXT /O OUT.TXT
+  ENC /F Shift_JIS /T UTF-8 /I JAPAN.TXT /O UTF8.TXT
+  ENC /F CP54936 /T CP65001 /I GB.TXT /O UTF8.TXT
+  ENC /F UTF-8 /T BIG5-HKSCS /I IN.TXT /O OUT.TXT
+  ENC /F UTF-8 /T UTF-16LE-BOM /I IN.TXT /O OUT.TXT
+  ENC /F UTF-8 /T UTF-8 /EOL CRLF /I UNIX.TXT /O DOS.TXT
+  ENC /F UTF-8 /T UTF-8 /EOL LF /I DOS.TXT /O UNIX.TXT
   TYPE IN.TXT | ENC /F CP949 /T UTF-8 > OUT.TXT
-  ENC /F CP949 /T UTF-8 /I IN.TXT > OUT.TXT
-  ENC /F CP949 /T UTF-8 /O OUT.TXT < IN.TXT
-  ENC /F UTF-8 /T UTF-8 /MODE RECOVERY /MISINTERPRET CP437 /REAL CP949
+
+  Run ENCCHK /TEST to execute the separate diagnostic self-test program.
+  ENCCHK is produced by BUILD.BAT or by `make test` on a host system.
 
 Required arguments
 ------------------
   /F or /FROM      Input encoding.
   /T or /TO        Output encoding.
 
+Line-ending conversion
+----------------------
+  /EOL KEEP   Preserve decoded CR and LF characters exactly (the default).
+  /EOL LF     Normalize CRLF, LF and lone CR line endings to LF.
+  /EOL CRLF   Normalize CRLF, LF and lone CR line endings to CRLF.
+
+  The option runs after decoding and before encoding, so it also works with
+  UTF-16LE/BE and external-table encodings. CRLF is treated as one line break.
+  A CR at the end of an input buffer is retained until the next decoded scalar
+  is available, so buffer boundaries do not create duplicate line breaks.
+  Unicode NEL, line separator and paragraph separator are not changed.
+  BOM handling is still controlled by the encoding name; use matching *-BOM
+  input/output names when the BOM must be retained (for example UTF-8-BOM).
+
 Optional file arguments
 -----------------------
   /I or /INPUT     Input file. If omitted, read standard input.
   /O or /OUTPUT    Output file. If omitted, write standard output.
 
-  If both are omitted, ENC works as a filter. DOS redirection and pipes
-  can be used. Standard streams are switched to binary mode.
+  If both are omitted, ENC works as a filter. DOS redirection and pipes can
+  be used. Standard streams are switched to binary mode on DOS.
 
 Error policy
 ------------
-  Strict mode is the default. Invalid input bytes, a missing required BOM,
-  or a character that cannot be represented in the output encoding causes
-  an error and a nonzero exit status.
+  Strict mode is the default. Invalid input bytes, missing required BOM, or
+  a Unicode sequence not representable in the output encoding causes failure.
 
-  /REPLACE         Replace invalid input and unrepresentable characters.
-  /STRICT          Explicitly select strict mode.
+  /REPLACE         Replace malformed input and unrepresentable output.
+  /STRICT          Explicit strict mode.
   /ERRORS REPLACE  Same as /REPLACE.
   /ERRORS STRICT   Same as /STRICT.
 
-  Replacement of invalid input uses U+FFFD. If the output encoding cannot
-  represent U+FFFD, a question mark (?) is written instead. A valid Unicode
-  character that is not representable in the output encoding also becomes
-  U+FFFD or ?, using the same fallback. Recovery-stage invalid bytes are
-  replaced too. Replacement counts are printed to standard error.
+  Invalid input is replaced with U+FFFD. If the output encoding cannot encode
+  U+FFFD, '?' is attempted. Replacement counts are reported on stderr.
 
-Diagnostics
------------
-  Errors are written to standard error, not standard output. Invalid input
-  diagnostics include the byte offset and up to four offending bytes in
-  hexadecimal. Unsupported input/output encodings are identified by name.
+Supported algorithmic encodings
+-------------------------------
+  ASCII, US-ASCII, ISO646-US, CP20127
+  UTF-8, CP65001
+  UTF-16LE, UTF-16LE-BOM, CP1200
+  UTF-16BE, UTF-16BE-BOM, CP1201
 
-  A named output file is installed only after successful conversion. In
-  strict mode, an existing output file is preserved after conversion error.
-  Standard output cannot be rolled back after bytes have been written.
+  UTF-16LE and UTF-16BE are separate choices. LE is the Windows-oriented
+  choice. Plain UTF-16LE/BE accepts and strips a matching BOM if present;
+  *-BOM input requires it and *-BOM output writes it. CP1200 and CP1201 do
+  not require or emit a BOM.
 
-Case handling
--------------
-  Switches, encoding names, mode names, and error-policy values are
-  case-insensitive. Examples: /f, /From, cp949, Utf-8, replace.
+Supported external-table families
+---------------------------------
+  51 SBCS tables: IBM/OEM DOS code pages, Windows CP125x, ISO-8859, KOI8 and
+  selected Macintosh code pages.
 
-  File path arguments are passed as written; the program does not change
-  their letter case. A hyphen is not an option prefix. For example, /I -
-  means a file whose name is a single hyphen, if that file exists.
+  16 stateless multibyte tables: CP932, CP936/GBK, CP949/UHC, CP950, GB18030,
+  EUC-KR, Big5, Big5-HKSCS, GB2312, strict Shift_JIS, JOHAB, EUC-JP and JIS
+  X 0213/2004 variants.
 
-Supported encodings
--------------------
-  UTF-8          UTF-8-BOM
-  UTF-16LE       UTF-16LE-BOM
-  UTF-16BE       UTF-16BE-BOM
-  CP949          CP437          CP1252
+Common code-page aliases
+------------------------
+  SHIFT_JIS / SHIFT-JIS / SJIS / WINDOWS-31J / MS932 -> CP932
+  GBK / WINDOWS-936 / MS936 -> CP936
+  UHC / MS949 / KS_C_5601-1987 / WINDOWS-949 -> CP949
+  MS950 / WINDOWS-950 -> CP950
+  GB2312 / EUC-CN / CP51936 is kept separate from the GBK/CP936 superset.
+  Generic BIG5 is kept separate from the Windows CP950 mapping.
+  EUC-KR / CP51949 is kept separate from Windows CP949/UHC.
+  JOHAB / CP1361 -> JOHAB
+  GB18030 / GB-18030 / CP54936 -> GB18030
+  EUC-JP / CP20932 / CP51932 -> EUC-JP
+  GB2312 / EUC-CN / CP51936 -> GB2312
+  KOI8-R / CP20866; KOI8-U / CP21866
+  MAC-ROMAN / MACINTOSH / CP10000
+  SHIFT-JIS-STRICT selects the strict JIS Shift_JIS table, not Windows CP932.
 
-  A *-BOM input requires its corresponding BOM. A plain UTF-8/UTF-16 input
-  accepts and removes a matching BOM when present. A *-BOM output writes
-  the corresponding BOM.
+  The exact canonical names and aliases are listed in TBL\ENCODING.TXT.
+  Names are case-insensitive; separators '-', '_' and '.' are ignored.
+
+External table files
+--------------------
+  External mappings are loaded from TBL\*.TBL relative to the executable
+  directory, not the current working directory. The TBL directory must be
+  present beside ENC.EXE. This also works when ENC is launched through PATH.
+  Missing or invalid mapping files cause a TABLE_OPEN_FAILED error.
+
+  TBL v1 supports up to four encoded bytes and four Unicode scalars per
+  mapping, including non-BMP Unicode. It does not support stateful ISO-2022
+  encodings; those require a separate state-machine implementation.
+
+Diagnostics and output safety
+-----------------------------
+  Errors and replacement summaries are written to stderr. Invalid-input
+  diagnostics include the byte offset and up to four offending bytes.
+  Named output uses an unused same-directory .T00-.T99 temporary sidecar and
+  is installed only after successful conversion. On DOS, an existing output
+  is moved to an unused .B00-.B99 backup while the new file is installed; if
+  installation fails, the original is restored. On a strict conversion error,
+  an existing destination is preserved. Standard output cannot be rolled back
+  after bytes have been written.
 
 Exit codes
 ----------
   0   Success
   1   Command-line syntax or option error
-  2   Unsupported input/output encoding
-  3+  File, stream, conversion, or output error (see diagnostic)
+  2   Unsupported encoding or required table unavailable
+  3+  File, stream, conversion, or output error

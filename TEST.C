@@ -1,295 +1,340 @@
 #include <stdio.h>
 #include <string.h>
 #include "CODEC.H"
+#include "CODECIO.H"
 #include "CONVERT.H"
 #include "ERROR.H"
-#include "TABLES/tables.h"
-int recovery_file_test(void);
-int conversion_file_test(void);
+#include "TBL.H"
+
+static int same_bytes(const unsigned char *a, const unsigned char *b,
+                      unsigned int n)
+{
+    return memcmp(a, b, n) == 0;
+}
+
+static int test_aliases(void)
+{
+    const TblEncoding *a, *b;
+    a = tbl_find_encoding("Shift_JIS");
+    b = tbl_find_encoding("CP932");
+    if (a == NULL || b == NULL || a != b) return 1;
+    if (tbl_find_encoding("MS932") != b) return 2;
+    if (tbl_find_encoding("windows-31j") != b) return 3;
+    a = tbl_find_encoding("CP-1361");
+    b = tbl_find_encoding("JOHAB");
+    if (a == NULL || a != b) return 4;
+    if (tbl_find_encoding("GBK") != tbl_find_encoding("CP936")) return 5;
+    if (tbl_find_encoding("CP819") != tbl_find_encoding("ISO-8859-1")) return 6;
+    if (tbl_find_encoding("CP10000") != tbl_find_encoding("MAC-ROMAN")) return 7;
+    if (tbl_find_encoding("SHIFT-JIS-STRICT") == NULL) return 8;
+    if (tbl_find_encoding("CP20932") != tbl_find_encoding("EUC-JP")) return 9;
+    if (tbl_find_encoding("CP51932") != tbl_find_encoding("EUC-JP")) return 10;
+    if (tbl_find_encoding("CP51949") != tbl_find_encoding("EUC-KR")) return 11;
+    if (tbl_find_encoding("CP51936") != tbl_find_encoding("GB2312")) return 12;
+    if (tbl_find_encoding("CP54936") != tbl_find_encoding("GB18030")) return 13;
+    if (tbl_find_encoding("MS949") != tbl_find_encoding("CP949")) return 14;
+    if (tbl_find_encoding("KS_C_5601-1987") != tbl_find_encoding("CP949")) return 17;
+    if (tbl_find_encoding("CP28592") != tbl_find_encoding("ISO-8859-2")) return 15;
+    if (tbl_find_encoding("CP28605") != tbl_find_encoding("ISO-8859-15")) return 16;
+    return 0;
+}
+
+static int test_cp949(void)
+{
+    static TblFile tbl;
+    unsigned char bytes[4], out[4];
+    U32 scalars[4];
+    unsigned int n, used, count, written;
+    int rc;
+    bytes[0] = 0xB0; bytes[1] = 0xA1;
+    if (!tbl_open_encoding(&tbl, "CP949", TBL_OPEN_DECODE)) return 10;
+    rc = tbl_lookup_forward(&tbl, bytes, 2, scalars, 4, &n);
+    if (rc != 1 || n != 1 || scalars[0] != 0xAC00UL) { tbl_close(&tbl); return 11; }
+    used = 0; count = 0;
+    rc = tbl_decode_next(&tbl, bytes, 1, &used, scalars, 4, &count, 0);
+    if (rc != 0 || used != 0 || count != 0) { tbl_close(&tbl); return 12; }
+    used = 0; count = 0;
+    rc = tbl_decode_next(&tbl, bytes, 2, &used, scalars, 4, &count, 0);
+    if (rc != 1 || used != 2 || count != 1 || scalars[0] != 0xAC00UL) { tbl_close(&tbl); return 13; }
+    if (!tbl_verify_crc(&tbl)) { tbl_close(&tbl); return 14; }
+    tbl_close(&tbl);
+
+    if (!tbl_open_encoding(&tbl, "CP949", TBL_OPEN_ENCODE)) return 15;
+    scalars[0] = 0xAC00UL;
+    rc = tbl_lookup_reverse(&tbl, scalars, 1, out, 4, &n);
+    if (rc != 1 || n != 2 || !same_bytes(out, bytes, 2)) { tbl_close(&tbl); return 16; }
+    used = 0; written = 0;
+    rc = tbl_encode_next(&tbl, scalars, 1, &used, out, 4, &written, 1);
+    if (rc != 1 || used != 1 || written != 2 || !same_bytes(out, bytes, 2)) { tbl_close(&tbl); return 17; }
+    scalars[0] = 0x110000UL;
+    if (tbl_encode_next(&tbl, scalars, 1, &used, out, 4, &written, 0) != -1) {
+        tbl_close(&tbl); return 18;
+    }
+    tbl_close(&tbl);
+    return 0;
+}
+
+static int test_hkscs(void)
+{
+    static TblFile tbl;
+    unsigned char code[2];
+    U32 seq[4];
+    unsigned int used, count, n;
+    int rc;
+    code[0] = 0x88; code[1] = 0x62;
+    if (!tbl_open_encoding(&tbl, "BIG5-HKSCS", TBL_OPEN_DECODE)) return 20;
+    rc = tbl_lookup_forward(&tbl, code, 2, seq, 4, &count);
+    if (rc != 1 || count != 2 || seq[0] != 0x00CAUL || seq[1] != 0x0304UL) {
+        tbl_close(&tbl); return 21;
+    }
+    tbl_close(&tbl);
+    if (!tbl_open_encoding(&tbl, "HKSCS", TBL_OPEN_ENCODE)) return 22;
+    used = 99; n = 99;
+    rc = tbl_encode_next(&tbl, seq, 1, &used, code, 2, &n, 0);
+    if (rc != 0 || used != 0 || n != 0) { tbl_close(&tbl); return 23; }
+    used = 0; n = 0;
+    rc = tbl_encode_next(&tbl, seq, 2, &used, code, 2, &n, 0);
+    if (rc != 1 || used != 2 || n != 2 || code[0] != 0x88 || code[1] != 0x62) {
+        tbl_close(&tbl); return 24;
+    }
+    tbl_close(&tbl);
+    return 0;
+}
+
+static int test_codepages(void)
+{
+    static DecoderSession d;
+    static EncoderSession e;
+    unsigned char in[4], out[8];
+    U32 scalars[4];
+    unsigned int used, count, n;
+    int rc;
+    in[0] = 0x82; in[1] = 0xA0;
+    if (codec_open_decoder(&d, "Shift_JIS") != 1) return 30;
+    if (strcmp(tbl_name(&d.table), "CP932") != 0) { codec_close_decoder(&d); return 31; }
+    rc = codec_decode_next(&d, in, 2, &used, scalars, 4, &count, 0);
+    codec_close_decoder(&d);
+    if (rc != 1 || used != 2 || count != 1 || scalars[0] != 0x3042UL) return 32;
+
+    if (codec_open_encoder(&e, "CP1361") != 1) return 33;
+    codec_close_encoder(&e);
+    if (codec_open_decoder(&d, "CP1361") != 1) return 34;
+    codec_close_decoder(&d);
+
+    in[0] = 0x90; in[1] = 0x30; in[2] = 0x81; in[3] = 0x30;
+    if (codec_open_decoder(&d, "GB18030") != 1) return 35;
+    rc = codec_decode_next(&d, in, 3, &used, scalars, 4, &count, 0);
+    if (rc != 0 || used != 0 || count != 0) { codec_close_decoder(&d); return 36; }
+    rc = codec_decode_next(&d, in, 4, &used, scalars, 4, &count, 0);
+    codec_close_decoder(&d);
+    if (rc != 1 || used != 4 || count != 1 || scalars[0] != 0x10000UL) return 37;
+    if (codec_open_encoder(&e, "GB18030") != 1) return 38;
+    used = 0; n = 0;
+    rc = codec_encode_next(&e, scalars, 1, &used, out, sizeof(out), &n, 1);
+    codec_close_encoder(&e);
+    if (rc != 1 || used != 1 || n != 4 || !same_bytes(out, in, 4)) return 39;
+
+    /* GB18030 uses both two- and four-byte forms with the same first byte.
+       A complete two-byte character followed by ASCII must not be mistaken
+       for an incomplete four-byte prefix. */
+    in[0] = 0x81; in[1] = 0x40; in[2] = 'A';
+    if (codec_open_decoder(&d, "GB18030") != 1) return 40;
+    used = 99; count = 99;
+    rc = codec_decode_next(&d, in, 3, &used, scalars, 4, &count, 0);
+    if (rc != 1 || used != 2 || count != 1 || scalars[0] != 0x4E02UL) {
+        codec_close_decoder(&d); return 41;
+    }
+    used = 99; count = 99;
+    rc = codec_decode_next(&d, in + 2, 1, &used, scalars, 4, &count, 0);
+    codec_close_decoder(&d);
+    if (rc != 1 || used != 1 || count != 1 || scalars[0] != 'A') return 42;
+
+    in[0] = 0x81; in[1] = 0x30; in[2] = 0x81;
+    if (codec_open_decoder(&d, "GB18030") != 1) return 43;
+    used = 99; count = 99;
+    rc = codec_decode_next(&d, in, 3, &used, scalars, 4, &count, 0);
+    if (rc != 0 || used != 0 || count != 0) { codec_close_decoder(&d); return 44; }
+    rc = codec_decode_next(&d, in, 3, &used, scalars, 4, &count, 1);
+    codec_close_decoder(&d);
+    if (rc != -1) return 45;
+    in[2] = 'A';
+    if (codec_open_decoder(&d, "GB18030") != 1) return 46;
+    rc = codec_decode_next(&d, in, 3, &used, scalars, 4, &count, 0);
+    codec_close_decoder(&d);
+    if (rc != -1) return 47;
+    return 0;
+}
+
+static int test_utf8(void)
+{
+    unsigned char out[4], in[4];
+    unsigned char bad2[2], bad3[3], incomplete[2];
+    unsigned int written, used;
+    U32 scalar;
+    if (!codec_encode_utf8(0x10FFFFUL, out, &written) || written != 4) return 35;
+    if (codec_decode_utf8(out, written, &used, &scalar) != 1 ||
+        used != 4 || scalar != 0x10FFFFUL) return 36;
+    if (codec_encode_utf8(0xD800UL, out, &written)) return 37;
+    if (codec_encode_utf8(0x110000UL, out, &written)) return 38;
+    in[0] = 0xED; in[1] = 0xA0; in[2] = 0x80;
+    if (codec_decode_utf8(in, 3, &used, &scalar) >= 0) return 39;
+
+    bad2[0] = 0xE2; bad2[1] = (unsigned char)'A';
+    if (codec_decode_utf8(bad2, 2, &used, &scalar) != -1) return 40;
+    if (conversion_invalid_consume("UTF-8", bad2, 2) != 1) return 41;
+    incomplete[0] = 0xE2; incomplete[1] = 0x82;
+    if (codec_decode_utf8(incomplete, 2, &used, &scalar) != 0) return 42;
+
+    bad3[0] = 0xF0; bad3[1] = 0x9F; bad3[2] = (unsigned char)'A';
+    if (codec_decode_utf8(bad3, 3, &used, &scalar) != -1) return 43;
+    if (conversion_invalid_consume("CP65001", bad3, 3) != 2) return 44;
+    if (conversion_incomplete_consume("UTF-16LE", 3) != 3) return 45;
+    return 0;
+}
+
+static int test_utf16(void)
+{
+    unsigned char le[4], be[4], out[8], ascii[2];
+    unsigned int used, n;
+    U32 scalar;
+    const Decoder *d;
+    const Encoder *e;
+    le[0] = 0x3D; le[1] = 0xD8; le[2] = 0x00; le[3] = 0xDE;
+    be[0] = 0xD8; be[1] = 0x3D; be[2] = 0xDE; be[3] = 0x00;
+    if (codec_decode_utf16le(le, 4, &used, &scalar) != 1 ||
+        used != 4 || scalar != 0x1F600UL) return 40;
+    if (codec_decode_utf16be(be, 4, &used, &scalar) != 1 ||
+        used != 4 || scalar != 0x1F600UL) return 41;
+    if (!codec_encode_utf16le(scalar, out, &n) || n != 4 || !same_bytes(out, le, 4)) return 42;
+    if (!codec_encode_utf16be(scalar, out, &n) || n != 4 || !same_bytes(out, be, 4)) return 43;
+
+    d = codec_find_decoder("CP1200");
+    e = codec_find_encoder("CP1200");
+    if (d == NULL || e == NULL || d->decode != codec_decode_utf16le ||
+        e->encode != codec_encode_utf16le) return 44;
+    d = codec_find_decoder("CP1201");
+    e = codec_find_encoder("CP1201");
+    if (d == NULL || e == NULL || d->decode != codec_decode_utf16be ||
+        e->encode != codec_encode_utf16be) return 45;
+    d = codec_find_decoder("CP65001");
+    e = codec_find_encoder("CP65001");
+    if (d == NULL || e == NULL || d->decode != codec_decode_utf8 ||
+        e->encode != codec_encode_utf8) return 46;
+
+    ascii[0] = 0x7F;
+    if (codec_decode_ascii(ascii, 1, &used, &scalar) != 1 ||
+        used != 1 || scalar != 0x7FUL) return 47;
+    ascii[0] = 0x80;
+    if (codec_decode_ascii(ascii, 1, &used, &scalar) >= 0) return 48;
+    if (!codec_encode_ascii(0x7FUL, out, &n) || n != 1 || out[0] != 0x7F) return 49;
+    if (codec_encode_ascii(0x80UL, out, &n)) return 50;
+    if (codec_find_decoder("CP20127") == NULL ||
+        codec_find_encoder("US-ASCII") == NULL) return 51;
+    return 0;
+}
+
+static int test_file_conversion(void)
+{
+    FILE *f;
+    unsigned char got[16];
+    static const unsigned char cp949[] = { 0xB0, 0xA1 };
+    static const unsigned char utf8[] = { 0xEA, 0xB0, 0x80 };
+    static const unsigned char sjis[] = { 0x82, 0xA0 };
+    static const unsigned char sjis_utf8[] = { 0xE3, 0x81, 0x82 };
+    static const unsigned char recovery_utf8[] = { 0xE2, 0x96, 0x91, 0xC3, 0xAD };
+    ConversionError error;
+    unsigned int n;
+    int rc;
+
+    remove("ETIN.TMP"); remove("ETOUT.TMP");
+    f = fopen("ETIN.TMP", "wb");
+    if (f == NULL) return 50;
+    if (fwrite(cp949, 1, sizeof(cp949), f) != sizeof(cp949) || fclose(f) != 0) return 51;
+    rc = convert_file("CP949", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, EOL_KEEP, &error);
+    if (rc != 0) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 52; }
+    f = fopen("ETOUT.TMP", "rb");
+    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 53; }
+    n = (unsigned int)fread(got, 1, sizeof(got), f);
+    if (ferror(f) || fclose(f) != 0 || n != sizeof(utf8) || !same_bytes(got, utf8, n)) {
+        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 54;
+    }
+
+    f = fopen("ETIN.TMP", "wb");
+    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 55; }
+    if (fwrite(sjis_utf8, 1, sizeof(sjis_utf8), f) != sizeof(sjis_utf8) || fclose(f) != 0) {
+        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 56;
+    }
+    rc = convert_file("UTF-8", "Shift_JIS", "ETIN.TMP", "ETOUT.TMP", 0, EOL_KEEP, &error);
+    if (rc != 0) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 57; }
+    f = fopen("ETOUT.TMP", "rb");
+    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 58; }
+    n = (unsigned int)fread(got, 1, sizeof(got), f);
+    if (ferror(f) || fclose(f) != 0 || n != sizeof(sjis) || !same_bytes(got, sjis, n)) {
+        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 59;
+    }
+
+    f = fopen("ETIN.TMP", "wb");
+    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 60; }
+    if (fwrite(recovery_utf8, 1, sizeof(recovery_utf8), f) != sizeof(recovery_utf8) || fclose(f) != 0) {
+        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 61;
+    }
+    rc = convert_file_recovery("UTF-8", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, EOL_KEEP, &error);
+    if (rc != 0) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 62; }
+    f = fopen("ETOUT.TMP", "rb");
+    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 63; }
+    n = (unsigned int)fread(got, 1, sizeof(got), f);
+    if (ferror(f) || fclose(f) != 0 || n != sizeof(utf8) || !same_bytes(got, utf8, n)) {
+        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 64;
+    }
+    remove("ETIN.TMP"); remove("ETOUT.TMP");
+    return 0;
+}
+
+
+static int test_eol(void)
+{
+    EOLState state;
+    U32 out[3];
+    unsigned int count;
+
+    eol_init(&state, EOL_CRLF);
+    if (!eol_push(&state, 0x0DUL, out, &count) || count != 0) return 70;
+    if (!eol_push(&state, 0x0AUL, out, &count) || count != 2 ||
+        out[0] != 0x0DUL || out[1] != 0x0AUL) return 71;
+    if (!eol_push(&state, 0x0DUL, out, &count) || count != 0) return 72;
+    if (!eol_push(&state, (U32)'X', out, &count) || count != 3 ||
+        out[0] != 0x0DUL || out[1] != 0x0AUL || out[2] != (U32)'X') return 73;
+    if (!eol_push(&state, 0x0DUL, out, &count) || count != 0) return 74;
+    {
+        U32 last[2];
+        unsigned int last_count;
+        if (!eol_finish(&state, last, &last_count) || last_count != 2 ||
+            last[0] != 0x0DUL || last[1] != 0x0AUL) return 75;
+    }
+
+    eol_init(&state, EOL_LF);
+    if (!eol_push(&state, 0x0DUL, out, &count) || count != 0) return 76;
+    if (!eol_push(&state, (U32)'Y', out, &count) || count != 2 ||
+        out[0] != 0x0AUL || out[1] != (U32)'Y') return 77;
+    eol_init(&state, EOL_KEEP);
+    if (!eol_push(&state, 0x0DUL, out, &count) || count != 1 ||
+        out[0] != 0x0DUL) return 78;
+    if (!eol_push(&state, 0x0AUL, out, &count) || count != 1 ||
+        out[0] != 0x0AUL) return 79;
+    return 0;
+}
 
 int codec_self_test(void)
 {
-    unsigned long i;
-    U32 c;
-    U16 code;
-    CP949Entry entry;
-    unsigned int n, m;
-    unsigned char b[8];
-    unsigned char pair[2];
-    unsigned char one;
     int rc;
-
-    for (i = 0; i < cp949_forward_count; ++i) {
-        entry = cp949_forward_at(i);
-        pair[0] = (unsigned char)(entry.code >> 8);
-        pair[1] = (unsigned char)entry.code;
-        if (codec_decode_cp949(pair, 2, &n, &c) != 1 || n != 2) return 1;
-        if (c != entry.scalar) return 2;
-        if (!codec_encode_cp949(c, b, &m) || m != 2) return 3;
-        code = (U16)(((unsigned int)b[0] << 8) | b[1]);
-        if (code != entry.code) return 4;
-    }
-
-    {
-        unsigned char bad1[] = { 0xC0, 0xAF };
-        unsigned char bad2[] = { 0xE0, 0x80, 0x80 };
-        unsigned char bad3[] = { 0xF4, 0x90, 0x80, 0x80 };
-        if (codec_decode_utf8(bad1, 2, &n, &c) >= 0) return 5;
-        if (codec_decode_utf8(bad2, 3, &n, &c) >= 0) return 6;
-        if (codec_decode_utf8(bad3, 4, &n, &c) >= 0) return 7;
-    }
-    {
-        unsigned char u8[] = { 0xF0, 0x9F, 0x98, 0x80 };
-        if (codec_decode_utf8(u8, 4, &n, &c) != 1 || n != 4 || c != 0x1F600UL) return 8;
-        if (!codec_encode_utf8(c, b, &m) || m != 4 || memcmp(b, u8, 4) != 0) return 9;
-    }
-
-    for (i = 0; i < 256; ++i) {
-        one = (unsigned char)i;
-        if (codec_decode_cp437(&one, 1, &n, &c) != 1 || n != 1) return 10;
-        if (!codec_encode_cp437(c, b, &m) || m != 1 || b[0] != one) return 11;
-        if (cp1252_to_unicode[i] != 0xFFFFFFFFUL) {
-            if (codec_decode_cp1252(&one, 1, &n, &c) != 1 || n != 1) return 12;
-            if (!codec_encode_cp1252(c, b, &m) || m != 1 || b[0] != one) return 13;
-        } else if (codec_decode_cp1252(&one, 1, &n, &c) >= 0) return 14;
-    }
-
-    {
-        unsigned char u16[] = { 0x3D, 0xD8, 0x00, 0xDE };
-        if (codec_decode_utf16le(u16, 4, &n, &c) != 1 || n != 4 || c != 0x1F600UL) return 15;
-        if (!codec_encode_utf16le(c, b, &m) || m != 4 || memcmp(b, u16, 4) != 0) return 16;
-    }
-
-    if (codec_find_decoder("cP949") == 0 ||
-        codec_find_decoder("uTf-8-bOm") == 0 ||
-        codec_find_encoder("cp1252") == 0) return 17;
-
-    rc = recovery_file_test();
-    if (rc != 0) return rc;
-    rc = conversion_file_test();
-    if (rc != 0) return rc;
+    rc = test_aliases(); if (rc) return rc;
+    rc = test_cp949(); if (rc) return rc;
+    rc = test_hkscs(); if (rc) return rc;
+    rc = test_codepages(); if (rc) return rc;
+    rc = test_utf8(); if (rc) return rc;
+    rc = test_utf16(); if (rc) return rc;
+    rc = test_file_conversion(); if (rc) return rc;
+    rc = test_eol(); if (rc) return rc;
     puts("OK");
-    return 0;
-}
-
-/* Regression tests for both kinds of 4 KiB recovery boundary. */
-int recovery_file_test(void)
-{
-    FILE *f;
-    static unsigned char raw[2], glyph[8], expected[4104], actual[4112];
-    unsigned int used, n1, n2, scalar_len, actual_len;
-    U32 scalar, recovered;
-    unsigned long i;
-    unsigned int prefixes[2];
-    ConversionError error;
-    int test, rc;
-
-    raw[0] = 0xB0;
-    raw[1] = 0xA1; /* CP949: 가 */
-    if (codec_decode_cp949(raw, 2, &used, &scalar) != 1 || used != 2) return 20;
-    if (codec_decode_cp437(raw, 1, &used, &recovered) != 1 || used != 1) return 21;
-    if (!codec_encode_utf8(recovered, glyph, &n1)) return 22;
-    if (codec_decode_cp437(raw + 1, 1, &used, &recovered) != 1 || used != 1) return 23;
-    if (!codec_encode_utf8(recovered, glyph + n1, &n2)) return 24;
-
-    /* 4093: recovered CP949 lead byte is pending at the chunk boundary.
-       4095: the first UTF-8 glyph itself is split across the chunk boundary. */
-    prefixes[0] = 4093;
-    prefixes[1] = 4095;
-    for (test = 0; test < 2; ++test) {
-        f = fopen("ETRECIN.TMP", "wb");
-        if (!f) return 25;
-        for (i = 0; i < prefixes[test]; ++i) {
-            if (fputc('A', f) == EOF) {
-                fclose(f);
-                remove("ETRECIN.TMP");
-                return 26;
-            }
-        }
-        if (fwrite(glyph, 1, n1 + n2, f) != n1 + n2 ||
-            fputc('Z', f) == EOF || fclose(f) != 0) {
-            remove("ETRECIN.TMP");
-            return 27;
-        }
-        for (i = 0; i < prefixes[test]; ++i) expected[i] = 'A';
-        if (!codec_encode_utf8(scalar, expected + prefixes[test], &scalar_len)) {
-            remove("ETRECIN.TMP");
-            return 28;
-        }
-        expected[prefixes[test] + scalar_len] = 'Z';
-        rc = convert_file_recovery("UTF-8", "UTF-8", "ETRECIN.TMP", "ETRECOUT.TMP", 0, NULL);
-        if (rc != 0) {
-            remove("ETRECIN.TMP");
-            remove("ETRECOUT.TMP");
-            return 29;
-        }
-        f = fopen("ETRECOUT.TMP", "rb");
-        if (!f) {
-            remove("ETRECIN.TMP");
-            return 30;
-        }
-        actual_len = (unsigned int)fread(actual, 1, sizeof(actual), f);
-        if (ferror(f) || fclose(f) != 0) {
-            remove("ETRECIN.TMP");
-            remove("ETRECOUT.TMP");
-            return 31;
-        }
-        remove("ETRECIN.TMP");
-        remove("ETRECOUT.TMP");
-        if (actual_len != prefixes[test] + scalar_len + 1) return 32;
-        if (memcmp(actual, expected, prefixes[test] + scalar_len) != 0 ||
-            actual[actual_len - 1] != 'Z') return 33;
-    }
-
-    /* A lone recovered CP949 lead byte is rejected in strict mode and
-       converted to U+FFFD in replacement mode. */
-    f = fopen("ETRECIN.TMP", "wb");
-    if (!f) return 34;
-    if (fwrite(glyph, 1, n1, f) != n1 || fclose(f) != 0) {
-        remove("ETRECIN.TMP");
-        return 35;
-    }
-    rc = convert_file_recovery("UTF-8", "UTF-8", "ETRECIN.TMP", "ETRECOUT.TMP", 0, &error);
-    if (rc != 14 || error.name == 0 || strcmp(error.name, "INVALID_CP949") != 0) {
-        remove("ETRECIN.TMP"); remove("ETRECOUT.TMP"); return 36;
-    }
-    rc = convert_file_recovery("UTF-8", "UTF-8", "ETRECIN.TMP", "ETRECOUT.TMP", 1, &error);
-    if (rc != 0 || error.replaced_recovery != 1) {
-        remove("ETRECIN.TMP"); remove("ETRECOUT.TMP"); return 37;
-    }
-    f = fopen("ETRECOUT.TMP", "rb");
-    if (!f) { remove("ETRECIN.TMP"); remove("ETRECOUT.TMP"); return 38; }
-    actual_len = (unsigned int)fread(actual, 1, sizeof(actual), f);
-    if (ferror(f) || fclose(f) != 0 || actual_len != 3 ||
-        actual[0] != 0xEF || actual[1] != 0xBF || actual[2] != 0xBD) {
-        remove("ETRECIN.TMP"); remove("ETRECOUT.TMP"); return 39;
-    }
-    remove("ETRECIN.TMP");
-    remove("ETRECOUT.TMP");
-    return 0;
-}
-
-
-int conversion_file_test(void)
-{
-    FILE *f;
-    static unsigned char actual[32];
-    static const unsigned char bad_utf8[] = { 'A', 0xF0, 0x9F };
-    static const unsigned char expected_utf8[] = { 'A', 0xEF, 0xBF, 0xBD };
-    static const unsigned char emoji[] = { 0xF0, 0x9F, 0x98, 0x80 };
-    static const unsigned char bad_949[] = { 0xB0, 0x20 };
-    static const unsigned char expected_949_replace[] = { 0xEF, 0xBF, 0xBD, 0x20 };
-    static const unsigned char expected_qmark[] = { '?' };
-    unsigned int n;
-    ConversionError error;
-    int rc;
-
-    remove("ETIN.TMP");
-    remove("ETOUT.TMP");
-    f = fopen("ETIN.TMP", "wb");
-    if (f == 0) return 40;
-    if (fwrite(bad_utf8, 1, sizeof(bad_utf8), f) != sizeof(bad_utf8) || fclose(f) != 0) {
-        remove("ETIN.TMP");
-        return 41;
-    }
-    rc = convert_file("uTf-8", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-    if (rc != 8 || error.offset != 1 ||
-        error.name == 0 || strcmp(error.name, "INVALID_UTF8") != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 42;
-    }
-    rc = convert_file("uTf-8", "utf-8", "ETIN.TMP", "ETOUT.TMP", 1, &error);
-    if (rc != 0 || error.replaced_input != 1) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 43;
-    }
-    f = fopen("ETOUT.TMP", "rb");
-    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 44; }
-    n = (unsigned int)fread(actual, 1, sizeof(actual), f);
-    if (ferror(f) || fclose(f) != 0 || n != sizeof(expected_utf8) ||
-        memcmp(actual, expected_utf8, sizeof(expected_utf8)) != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 45;
-    }
-
-    f = fopen("ETIN.TMP", "wb");
-    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 46; }
-    if (fwrite(emoji, 1, sizeof(emoji), f) != sizeof(emoji) || fclose(f) != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 47;
-    }
-    rc = convert_file("UTF-8", "cp949", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-    if (rc != 10 || error.name == 0 || strcmp(error.name, "UNREPRESENTABLE") != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 48;
-    }
-    rc = convert_file("UTF-8", "Cp949", "ETIN.TMP", "ETOUT.TMP", 1, &error);
-    if (rc != 0 || error.replaced_output != 1) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 49;
-    }
-    f = fopen("ETOUT.TMP", "rb");
-    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 50; }
-    n = (unsigned int)fread(actual, 1, sizeof(actual), f);
-    if (ferror(f) || fclose(f) != 0 || n != 1 || actual[0] != expected_qmark[0]) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 51;
-    }
-
-    f = fopen("ETIN.TMP", "wb");
-    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 52; }
-    if (fwrite(bad_949, 1, sizeof(bad_949), f) != sizeof(bad_949) || fclose(f) != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 53;
-    }
-    rc = convert_file("CP949", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-    if (rc != 9 || error.offset != 0 || error.name == 0 ||
-        strcmp(error.name, "INVALID_CP949") != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 54;
-    }
-    rc = convert_file("cp949", "utf-8", "ETIN.TMP", "ETOUT.TMP", 1, &error);
-    if (rc != 0 || error.replaced_input != 1) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 55;
-    }
-    f = fopen("ETOUT.TMP", "rb");
-    if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 56; }
-    n = (unsigned int)fread(actual, 1, sizeof(actual), f);
-    if (ferror(f) || fclose(f) != 0 || n != sizeof(expected_949_replace) ||
-        memcmp(actual, expected_949_replace, sizeof(expected_949_replace)) != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 57;
-    }
-
-    rc = convert_file("NOT-AN-ENCODING", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-    if (rc != 2 || error.name == 0 ||
-        strcmp(error.name, "UNSUPPORTED_INPUT_ENCODING") != 0) {
-        remove("ETIN.TMP"); remove("ETOUT.TMP"); return 58;
-    }
-
-    {
-        static const unsigned char bom_bad[] = { 0xEF, 0xBB, 0xBF, 'A', 0xF0, 0x9F };
-        f = fopen("ETIN.TMP", "wb");
-        if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 64; }
-        if (fwrite(bom_bad, 1, sizeof(bom_bad), f) != sizeof(bom_bad) || fclose(f) != 0) {
-            remove("ETIN.TMP"); remove("ETOUT.TMP"); return 65;
-        }
-        rc = convert_file("UTF-8", "UTF-8", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-        if (rc != 8 || error.offset != 4) {
-            remove("ETIN.TMP"); remove("ETOUT.TMP"); return 66;
-        }
-    }
-
-    {
-        static const unsigned char bom_data[] = { 0xEF, 0xBB, 0xBF, 'B' };
-        static const unsigned char bom_expected[] = { 0xEF, 0xBB, 0xBF, 'B' };
-        f = fopen("ETIN.TMP", "wb");
-        if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 59; }
-        if (fwrite(bom_data, 1, sizeof(bom_data), f) != sizeof(bom_data) || fclose(f) != 0) {
-            remove("ETIN.TMP"); remove("ETOUT.TMP"); return 60;
-        }
-        rc = convert_file("uTf-8-bOm", "UTF-8-BOM", "ETIN.TMP", "ETOUT.TMP", 0, &error);
-        if (rc != 0) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 61; }
-        f = fopen("ETOUT.TMP", "rb");
-        if (!f) { remove("ETIN.TMP"); remove("ETOUT.TMP"); return 62; }
-        n = (unsigned int)fread(actual, 1, sizeof(actual), f);
-        if (ferror(f) || fclose(f) != 0 || n != sizeof(bom_expected) ||
-            memcmp(actual, bom_expected, sizeof(bom_expected)) != 0) {
-            remove("ETIN.TMP"); remove("ETOUT.TMP"); return 63;
-        }
-    }
-
-    remove("ETIN.TMP");
-    remove("ETOUT.TMP");
     return 0;
 }

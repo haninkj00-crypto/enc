@@ -1,0 +1,78 @@
+ENC Phase 2 integration and audit status
+========================================
+Date: 2026-12-01
+
+Host build
+----------
+Compiler: GCC-compatible C compiler
+Flags: -O2 -Wall -Wextra -Werror -std=c89 -pedantic
+Result: PASS
+Build installation: link production ENC.NEW; the separate ENCCHK target
+                    runs the self-test. Existing ENC remains on failure.
+Production memory: TEST.C is not linked into ENC. Current GCC BSS is
+                   33,304 bytes for ENC vs 44,296 bytes for ENCCHK.
+                   Approximately 11 KB of self-test-only BSS is avoided.
+
+Automated verification
+----------------------
+  ENCCHK /TEST                         PASS
+  tools/test_runtime.py               PASS (C89 external-table runtime)
+  tools/test_cli.py                   PASS (tables found beside ENC from another CWD)
+  tools/test_tbl.py TBL               PASS (67 full mapping/index/CRC tests)
+  Aggregate make test                 Timed out at 300 s in this environment;
+                                      its individual test components passed.
+  AddressSanitizer + UBSan ENCCHK /TEST PASS
+  DOS _pgmptr branch C89 syntax check      PASS (far qualifier emulated)
+  Python tools compileall              PASS
+  TBL/SHA256.TXT                       PASS (67 files)
+  Generator reproducibility            PASS (67 binary TBL files identical)
+  Generated registry reproducibility   PASS
+
+Coverage
+--------
+  - Algorithmic ASCII, UTF-8, UTF-16LE and UTF-16BE.
+  - 51 external SBCS tables.
+  - 16 stateless multibyte tables, including 3-byte EUC and 4-byte GB18030.
+  - 1..4 encoded bytes per code unit; 1..4 Unicode scalars per mapping.
+  - Unicode scalar values through U+10FFFF, excluding surrogates.
+  - Big5-HKSCS and JIS X 0213/2004 multi-scalar mappings.
+  - Prefix-free forward code units checked by generator and exhaustive tests.
+  - Independent forward/reverse indexes and eight-record file cache.
+  - CP932 Shift_JIS aliases, CP936 GBK, CP949 UHC, CP1361 JOHAB, CP54936
+    GB18030, CP20932/CP51932 EUC-JP, CP51949 EUC-KR, CP51936 GB2312,
+    CP65001 UTF-8, CP1200/CP1201 UTF-16LE/BE and other registered aliases.
+  - Strict malformed-input behavior and replacement boundaries for UTF-8,
+    UTF-16, DBCS, GB18030 2/4-byte forms, and incomplete tails.
+  - /EOL KEEP, LF and CRLF; CRLF, LF and lone CR normalization; CR at EOF;
+    CRLF split across a 4096-byte read boundary; UTF-16 and recovery pipeline.
+  - Unique .T00-.T99 temporary sidecars and .B00-.B99 backups; collision test.
+
+Known limitations
+-----------------
+  - Native Microsoft C 6.0a compile/link and execution under real DOS were
+    not run because that compiler/runtime environment was unavailable here.
+    BUILD.BAT is provided for the native 16-bit real-mode target.
+  - DOS disk I/O throughput and cache sizing have not been benchmarked.
+  - Stateful ISO-2022/HZ codecs need a separate state-machine layer and are
+    not included in the current 67 external tables.
+  - Static embedding of selected mappings is not implemented yet; all
+    SBCS/DBCS mapping data is external TBL in this build.
+
+Native DOS build
+----------------
+  Configure Microsoft C 6.0a PATH, INCLUDE and LIB. Keep TBL\*.TBL in the
+  TBL subdirectory beside ENC.EXE, then run BUILD.BAT. Runtime lookup uses the
+  executable directory via the MS C 6.0a _pgmptr CRT variable, not the CWD.
+  It compiles for 16-bit real-mode DOS, large memory model and 8086/8088.
+  The script first builds and runs ENCCHK.EXE with TEST.OBJ, then links
+  ENCNEW.EXE without TEST.OBJ and stages its installation as ENC.EXE. An
+  existing ENC.EXE is retained if compilation, linking, or self-test fails.
+
+Table regeneration
+------------------
+  Python 3.10+ on the host:
+    MAKTBL.BAT
+  or:
+    python tools\gen_tbl.py --out TBL --sbcs all --dbcs all --max-code-len 4
+    python tools\gen_registry.py TBL\ENCODING.TXT TBLREG.C
+    python tools\test_tbl.py TBL

@@ -3,6 +3,7 @@
 #include "CODEC.H"
 #include "CONVERT.H"
 #include "ERROR.H"
+#include "TBL.H"
 
 static int arg_equal(const char *a, const char *b)
 {
@@ -28,13 +29,24 @@ static int path_equal(const char *a, const char *b)
 
 static void usage(FILE *stream)
 {
-    fprintf(stream, "Usage: ENC /F FROM /T TO [/I INPUT] [/O OUTPUT] [/REPLACE]\n");
-    fprintf(stream, "       ENC /F UTF-8 /T CP949 /I IN.TXT /O OUT.TXT\n");
+    fprintf(stream, "ENC - DOS encoding converter\n");
+    fprintf(stream, "Usage: ENC /F FROM /T TO [/I INPUT] [/O OUTPUT] [/EOL LF|CRLF|KEEP] [/REPLACE]\n");
+    fprintf(stream, "       ENC /F CP949 /T UTF-8 /I IN.TXT /O OUT.TXT\n");
+    fprintf(stream, "       ENC /F UTF-8 /T CP932 /I IN.TXT /O OUT.TXT\n");
     fprintf(stream, "       ENC /F UTF-8 /T UTF-8 /MODE RECOVERY /MISINTERPRET CP437 /REAL CP949\n");
-    fprintf(stream, "       Omit /I for standard input; omit /O for standard output.\n");
-    fprintf(stream, "       /REPLACE substitutes invalid input and unrepresentable characters.\n");
-    fprintf(stream, "       /ERRORS STRICT|REPLACE is equivalent to /STRICT or /REPLACE.\n");
-    fprintf(stream, "       ENC /TEST runs the built-in self-test.\n");
+#ifdef ENC_SELFTEST
+    fprintf(stream, "       ENCCHK /TEST\n");
+#else
+    fprintf(stream, "       Run ENCCHK /TEST for the separate self-test build.\n");
+#endif
+    fprintf(stream, "Aliases include SHIFT_JIS/CP932, GBK/CP936 and JOHAB/CP1361.\n");
+    fprintf(stream, "EUC-JP accepts CP20932/CP51932; EUC-KR CP51949; GB18030 CP54936.\n");
+    fprintf(stream, "ASCII accepts US-ASCII/CP20127; UTF-8 accepts CP65001.\n");
+    fprintf(stream, "UTF-16LE accepts CP1200; UTF-16BE accepts CP1201.\n");
+    fprintf(stream, "/EOL LF or /EOL CRLF normalizes CRLF, LF and CR line endings.\n");
+    fprintf(stream, "Default /EOL KEEP preserves the original line-ending scalars.\n");
+    fprintf(stream, "All SBCS/DBCS mapping tables are loaded from TBL\\*.TBL beside ENC.EXE.\n");
+    fprintf(stream, "UTF-8 and UTF-16LE/BE are algorithmic; UTF-16LE remains the Windows-friendly choice.\n");
 }
 
 static void print_error(int rc, const ConversionError *e)
@@ -49,6 +61,14 @@ static void print_error(int rc, const ConversionError *e)
     }
     if (name != NULL && strcmp(name, "UNSUPPORTED_OUTPUT_ENCODING") == 0) {
         fprintf(stderr, "Error: unsupported output encoding '%s'.\n", e->detail ? e->detail : "");
+        return;
+    }
+    if (name != NULL && strcmp(name, "TABLE_OPEN_FAILED") == 0) {
+        fprintf(stderr, "Error: mapping table for '%s' is missing or invalid. Check TBL\\*.TBL.\n", e->detail ? e->detail : "encoding");
+        return;
+    }
+    if (name != NULL && strcmp(name, "RECOVERY_CODEC_OPEN_FAILED") == 0) {
+        fprintf(stderr, "Error: required recovery table '%s' is missing or invalid.\n", e->detail ? e->detail : "");
         return;
     }
     if (name != NULL && strcmp(name, "UNREPRESENTABLE") == 0) {
@@ -99,7 +119,6 @@ static void print_error(int rc, const ConversionError *e)
     } else {
         fprintf(stderr, "Error: conversion failed (code %d)", rc);
     }
-
     if (e != NULL && e->byte_count != 0) {
         fprintf(stderr, " Bytes:");
         for (i = 0; i < e->byte_count; ++i)
@@ -115,14 +134,19 @@ int main(int argc, char **argv)
     const char *from, *to, *input, *output, *mode, *mis, *real;
     const char *value;
     int i, rc, replace, policy_seen, test_seen, help_seen;
+    int eol_mode, seen_eol;
     int seen_from, seen_to, seen_input, seen_output, seen_mode, seen_mis, seen_real;
     ConversionError error;
+
+    tbl_set_program_path(argc > 0 ? argv[0] : NULL);
 
     from = to = input = output = mode = mis = real = NULL;
     replace = 0;
     policy_seen = test_seen = help_seen = 0;
     seen_from = seen_to = seen_input = seen_output = 0;
     seen_mode = seen_mis = seen_real = 0;
+    eol_mode = EOL_KEEP;
+    seen_eol = 0;
 
     for (i = 1; i < argc; ++i) {
         value = argv[i];
@@ -147,7 +171,6 @@ int main(int argc, char **argv)
             replace = 0;
             continue;
         }
-
         if (arg_equal(value, "/F") || arg_equal(value, "/FROM")) {
             if (seen_from || i + 1 >= argc) { fprintf(stderr, "Error: missing or duplicate /F value.\n"); return 1; }
             from = argv[++i]; seen_from = 1;
@@ -176,6 +199,14 @@ int main(int argc, char **argv)
             else if (arg_equal(value, "STRICT")) replace = 0;
             else { fprintf(stderr, "Error: unknown error policy '%s'.\n", value); return 1; }
             policy_seen = 1;
+        } else if (arg_equal(value, "/EOL")) {
+            if (seen_eol || i + 1 >= argc) { fprintf(stderr, "Error: missing or duplicate /EOL value.\n"); return 1; }
+            value = argv[++i];
+            if (arg_equal(value, "KEEP")) eol_mode = EOL_KEEP;
+            else if (arg_equal(value, "LF")) eol_mode = EOL_LF;
+            else if (arg_equal(value, "CRLF")) eol_mode = EOL_CRLF;
+            else { fprintf(stderr, "Error: /EOL must be KEEP, LF or CRLF.\n"); return 1; }
+            seen_eol = 1;
         } else {
             fprintf(stderr, "Error: unknown switch or unexpected argument '%s'.\n", value);
             usage(stderr);
@@ -185,9 +216,16 @@ int main(int argc, char **argv)
 
     if (help_seen) { usage(stdout); return 0; }
     if (test_seen) {
-        extern int codec_self_test(void);
         if (argc != 2) { fprintf(stderr, "Error: /TEST must be used alone.\n"); return 1; }
-        return codec_self_test();
+#ifdef ENC_SELFTEST
+        {
+            extern int codec_self_test(void);
+            return codec_self_test();
+        }
+#else
+        fprintf(stderr, "Error: self-test code is not included in ENC.EXE; run ENCCHK.EXE /TEST.\n");
+        return 1;
+#endif
     }
     if (!seen_from || !seen_to) {
         fprintf(stderr, "Error: both /F and /T are required.\n");
@@ -212,13 +250,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "Error: input and output paths must be different.\n");
         return 1;
     }
-
     conversion_error_clear(&error);
     if (mode != NULL && arg_equal(mode, "RECOVERY"))
-        rc = convert_file_recovery(from, to, input, output, replace, &error);
+        rc = convert_file_recovery(from, to, input, output, replace, eol_mode, &error);
     else
-        rc = convert_file(from, to, input, output, replace, &error);
-
+        rc = convert_file(from, to, input, output, replace, eol_mode, &error);
     if (rc != 0) {
         print_error(rc, &error);
         return rc;
