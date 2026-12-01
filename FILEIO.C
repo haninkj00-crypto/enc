@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include "CODEC.H"
 #include "FILEIO.H"
 #ifdef ET_DOS16
@@ -9,11 +10,17 @@
 
 #ifdef ET_DOS16
 #define ET_PATH_MAX 128
+#else
+#define ET_PATH_MAX 1024
+#endif
+
 static int make_sidecar(const char *path, const char *ext, char *out)
 {
+    size_t path_length;
     unsigned int n, base, i, dot;
-    n = (unsigned int)strlen(path);
-    if (n >= ET_PATH_MAX) return 0;
+    path_length = strlen(path);
+    if (path_length >= ET_PATH_MAX) return 0;
+    n = (unsigned int)path_length;
     base = 0;
     for (i = 0; i < n; ++i)
         if (path[i] == '\\' || path[i] == '/' || path[i] == ':') base = i + 1;
@@ -31,8 +38,9 @@ static int make_sidecar(const char *path, const char *ext, char *out)
     return 1;
 }
 
-static int path_equal_dos(const char *a, const char *b)
+static int sidecar_path_equal(const char *a, const char *b)
 {
+#ifdef ET_DOS16
     unsigned char ca, cb;
     while (*a && *b) {
         ca = (unsigned char)*a++;
@@ -42,6 +50,9 @@ static int path_equal_dos(const char *a, const char *b)
         if (ca != cb) return 0;
     }
     return *a == *b;
+#else
+    return strcmp(a, b) == 0;
+#endif
 }
 
 static int find_unused_sidecar(const char *path, char prefix, char *out)
@@ -56,14 +67,18 @@ static int find_unused_sidecar(const char *path, char prefix, char *out)
         ext[2] = (char)('0' + i / 10);
         ext[3] = (char)('0' + i % 10);
         if (!make_sidecar(path, ext, out)) return 0;
-        if (path_equal_dos(path, out)) continue;
+        if (sidecar_path_equal(path, out)) continue;
+        errno = 0;
         probe = fopen(out, "rb");
-        if (!probe) return 1;
-        fclose(probe);
+        if (probe != NULL) {
+            fclose(probe);
+            continue;
+        }
+        if (errno == ENOENT) return 1;
+        return 0;
     }
     return 0;
 }
-#endif
 
 int io_write_all(FILE *f, const unsigned char *p, unsigned int n)
 {
@@ -96,15 +111,18 @@ int io_input_bom(FILE *f, const char *name,
     if (skipped != NULL) *skipped = 0;
     need = 0;
     required = 0;
-    if (codec_name_equal(name, "UTF-8") || codec_name_equal(name, "UTF-8-BOM")) {
+    if (codec_name_equal(name, "UTF-8") || codec_name_equal(name, "UTF-8-BOM") ||
+        codec_name_equal(name, "CP65001")) {
         need = 3;
         if (codec_name_equal(name, "UTF-8-BOM")) required = 1;
     } else if (codec_name_equal(name, "UTF-16LE") ||
-               codec_name_equal(name, "UTF-16LE-BOM")) {
+               codec_name_equal(name, "UTF-16LE-BOM") ||
+               codec_name_equal(name, "CP1200")) {
         need = 2;
         if (codec_name_equal(name, "UTF-16LE-BOM")) required = 1;
     } else if (codec_name_equal(name, "UTF-16BE") ||
-               codec_name_equal(name, "UTF-16BE-BOM")) {
+               codec_name_equal(name, "UTF-16BE-BOM") ||
+               codec_name_equal(name, "CP1201")) {
         need = 2;
         if (codec_name_equal(name, "UTF-16BE-BOM")) required = 1;
     } else return 1;
@@ -120,7 +138,8 @@ int io_input_bom(FILE *f, const char *name,
         if (need == 3)
             match = got[0] == 0xEF && got[1] == 0xBB && got[2] == 0xBF;
         else if (codec_name_equal(name, "UTF-16BE") ||
-                 codec_name_equal(name, "UTF-16BE-BOM"))
+                 codec_name_equal(name, "UTF-16BE-BOM") ||
+                 codec_name_equal(name, "CP1201"))
             match = got[0] == 0xFE && got[1] == 0xFF;
         else match = got[0] == 0xFF && got[1] == 0xFE;
     }
@@ -148,7 +167,6 @@ int io_open_pair(const char *inpath, const char *outpath,
         *in = fopen(inpath, "rb");
         if (*in == NULL) return 4;
     }
-
     if (outpath == NULL) {
 #ifdef ET_DOS16
         if (setmode(fileno(stdout), O_BINARY) == -1) {
@@ -159,26 +177,16 @@ int io_open_pair(const char *inpath, const char *outpath,
         *out = stdout;
         temp[0] = '\0';
     } else {
-#ifdef ET_DOS16
         if (!find_unused_sidecar(outpath, 'T', temp)) {
             if (*in != stdin) fclose(*in);
             return 5;
         }
-#else
-        if (strlen(outpath) + 5 >= 1024) {
-            if (*in != stdin) fclose(*in);
-            return 3;
-        }
-        strcpy(temp, outpath);
-        strcat(temp, ".tmp");
-#endif
         *out = fopen(temp, "wb");
         if (*out == NULL) {
             if (*in != stdin) fclose(*in);
             return 5;
         }
     }
-
     return 0;
 }
 
@@ -196,25 +204,12 @@ int io_finish_pair(FILE *in, FILE *out, const char *temp,
     } else if (fclose(out) != 0 && rc == 0) rc = 11;
 
     if (outpath != NULL && rc == 0 && rename(temp, outpath) != 0) {
-#ifdef ET_DOS16
         if (!find_unused_sidecar(outpath, 'B', backup)) rc = 11;
         else if (rename(outpath, backup) != 0) rc = 11;
         else if (rename(temp, outpath) != 0) {
             rename(backup, outpath);
             rc = 11;
         } else remove(backup);
-#else
-        if (strlen(outpath) + 5 >= sizeof(backup)) rc = 11;
-        else {
-            strcpy(backup, outpath);
-            strcat(backup, ".bak");
-            if (rename(outpath, backup) != 0) rc = 11;
-            else if (rename(temp, outpath) != 0) {
-                rename(backup, outpath);
-                rc = 11;
-            } else remove(backup);
-        }
-#endif
     }
     if (outpath != NULL && rc != 0) remove(temp);
     return rc;
