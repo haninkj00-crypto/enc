@@ -122,7 +122,7 @@ machine layer and are not included in the 67-table set.
 Host C89 build, runtime/CLI tests, exhaustive validation of the 67 generated
 tables, line-ending tests, and sanitizer tests passed in the development
 environment. Native Microsoft C 6.0a compilation/linking and execution on
-real DOS have **not yet been verified**; `BUILD.BAT` is provided for that
+real DOS have **been verified**(just one time, personally by me); `BUILD.BAT` is provided for that
 final target check.
 
 Mapping generation uses the host Python codec database. If exact binary
